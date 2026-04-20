@@ -1,0 +1,115 @@
+# =============================================================================
+# MINI-CLOUD ENVIRONMENT — UTS Cloud Computing
+# Simulasi: IaaS Provisioning, Load Balancing, Elasticity, Caching
+# =============================================================================
+# Prinsip IDEAL yang diimplementasikan:
+#   I = Isolated    → Semua service dalam network "cloud-net" yang terisolasi
+#   D = Democratic  → Setiap worker mendapat resource limit yang sama (mem, cpu)
+#   E = Elastic     → Scale worker dengan: docker compose up -d --scale worker=N
+#   A = Adaptive    → Nginx auto-distribusi beban ke worker yang aktif
+#   L = Less-coupled→ Setiap service independen, bisa restart tanpa downtime
+# =============================================================================
+
+services:
+
+  # ===========================================================================
+  # NGINX — Load Balancer / Entry Point
+  # Peran Cloud: Simulasi API Gateway & Content Delivery (CDN Edge Node)
+  # Teori: Mendistribusikan request ke worker nodes menggunakan Round-Robin
+  # ===========================================================================
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: cloud-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/cache:/var/cache/nginx
+    depends_on:
+      - worker
+    networks:
+      - cloud-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ===========================================================================
+  # WORKER — Flask Application Nodes
+  # Peran Cloud: Simulasi Virtual Machine / Compute Instance (IaaS)
+  # Teori: Setiap instance = satu "server" yang bisa ditambah/dikurangi (Elastic)
+  # Scale up  : docker compose up -d --scale worker=4
+  # Scale down : docker compose up -d --scale worker=1
+  # ===========================================================================
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - cloud-net
+    # Democratic: Semua instance mendapat resource yang sama
+    mem_limit: 128m
+    cpus: 0.50
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ===========================================================================
+  # REDIS — Caching Layer
+  # Peran Cloud: In-Memory Cache (seperti AWS ElastiCache / Azure Redis Cache)
+  # Teori: Mengurangi beban worker dengan menyimpan hasil komputasi sementara
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: cloud-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 64mb --maxmemory-policy allkeys-lru
+    networks:
+      - cloud-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ===========================================================================
+  # REDIS COMMANDER — Dashboard Redis (Opsional, untuk visualisasi cache)
+  # ===========================================================================
+  redis-dashboard:
+    image: rediscommander/redis-commander:latest
+    container_name: cloud-redis-dashboard
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    networks:
+      - cloud-net
+    restart: unless-stopped
+
+# =============================================================================
+# NETWORK — Isolated Virtual Network
+# Peran Cloud: Virtual Private Cloud (VPC) — semua service komunikasi internal
+# Prinsip IDEAL "Isolated": Container hanya bisa diakses dari dalam network ini
+# =============================================================================
+networks:
+  cloud-net:
+    driver: bridge
+    name: mini-cloud-network
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
